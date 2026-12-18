@@ -7,7 +7,7 @@ from sklearn.model_selection import train_test_split
 
 SEED = 42
 # put MNIST.csv in the same folder as this script
-folder = os.path.dirname(os.path.abspath(File))
+folder = os.getcwd()
 CSV_PATH = os.path.join(folder, "MNIST.csv")
 
 
@@ -345,6 +345,137 @@ def forward_propagation(
     return A.T, cache
 
 
+
+def compute_loss(y_pred, y_true):
+    """
+    Categorical Cross-Entropy Loss.
+    y_pred: (samples, classes) - output from forward_propagation
+    y_true: (samples, classes) - one-hot labels from Member 1
+    """
+    m = y_true.shape[0]
+    # Clip predictions to avoid log(0) -> NaN
+    eps = 1e-15
+    y_pred_clipped = np.clip(y_pred, eps, 1 - eps)
+    loss = -np.sum(y_true * np.log(y_pred_clipped)) / m
+    return float(loss)
+
+
+def compute_accuracy(y_pred, y_true):
+    """Returns accuracy as a float between 0 and 1."""
+    pred_classes = np.argmax(y_pred, axis=1)
+    true_classes = np.argmax(y_true, axis=1)
+    return float(np.mean(pred_classes == true_classes))
+
+
+def backward_propagation(y_true, parameters, cache, activation):
+    """
+    Computes gradients dW and db for every layer using the chain rule.
+    y_true: (samples, classes) one-hot encoded
+    parameters: dict with W1, b1, ..., WL, bL
+    cache: dict with A0, Z1, A1, ..., ZL, AL (each shaped (neurons, samples))
+    activation: "relu" or "sigmoid"
+    """
+    grads = {}
+    L = len(parameters) // 2
+    m = y_true.shape[0]
+
+   
+    Y = y_true.T
+    AL = cache[f"A{L}"]
+
+    # Output layer error (Softmax + Cross-Entropy derivative)
+    dZ = AL - Y
+
+    # Loop backward from layer L down to layer 1
+    for l in range(L, 0, -1):
+        A_prev = cache[f"A{l-1}"]
+        W = parameters[f"W{l}"]
+
+        grads[f"dW{l}"] = (dZ @ A_prev.T) / m
+        grads[f"db{l}"] = np.sum(dZ, axis=1, keepdims=True) / m
+
+        
+        if l > 1:
+            dA_prev = W.T @ dZ
+            Z_prev = cache[f"Z{l-1}"]
+
+            if activation == "relu":
+                dZ = dA_prev * relu_derivative(Z_prev)
+            else:
+                dZ = dA_prev * sigmoid_derivative(Z_prev)
+
+    return grads
+
+
+def update_parameters(parameters, grads, learning_rate):
+    """Gradient Descent parameter update: param -= lr * grad"""
+    L = len(parameters) // 2
+    for l in range(1, L + 1):
+        parameters[f"W{l}"] -= learning_rate * grads[f"dW{l}"]
+        parameters[f"b{l}"] -= learning_rate * grads[f"db{l}"]
+    return parameters
+
+
+def train(X_train, y_train, X_val, y_val, parameters, activation,
+          epochs=20, learning_rate=0.1, batch_size=64):
+   
+    n_samples = X_train.shape[0]
+    rng = np.random.default_rng(42)
+
+    history = {
+        "train_loss": [], "train_acc": [],
+        "val_loss": [], "val_acc": []
+    }
+
+    for epoch in range(1, epochs + 1):
+        indices = rng.permutation(n_samples)
+        X_shuffled = X_train[indices]
+        y_shuffled = y_train[indices]
+
+        # Mini-batch loop
+        for start in range(0, n_samples, batch_size):
+            end = start + batch_size
+            X_batch = X_shuffled[start:end]
+            y_batch = y_shuffled[start:end]
+
+            #Forward pass
+            y_pred_batch, cache = forward_propagation(
+                X_batch, parameters, activation
+            )
+            #Backward pass
+            grads = backward_propagation(
+                y_batch, parameters, cache, activation
+            )
+            #Update weights & biases
+            parameters = update_parameters(
+                parameters, grads, learning_rate
+            )
+
+        # Evaluate full train & validation sets at end of epoch
+        train_pred, _ = forward_propagation(X_train, parameters, activation)
+        val_pred, _ = forward_propagation(X_val, parameters, activation)
+
+        train_loss = compute_loss(train_pred, y_train)
+        train_acc = compute_accuracy(train_pred, y_train)
+        val_loss = compute_loss(val_pred, y_val)
+        val_acc = compute_accuracy(val_pred, y_val)
+
+        history["train_loss"].append(train_loss)
+        history["train_acc"].append(train_acc)
+        history["val_loss"].append(val_loss)
+        history["val_acc"].append(val_acc)
+
+        print(
+            f"Epoch {epoch:02d}/{epochs} | "
+            f"Train Loss: {train_loss:.4f}, Acc: {train_acc:.4f} | "
+            f"Val Loss: {val_loss:.4f}, Acc: {val_acc:.4f}"
+        )
+
+    return parameters, history
+
+
+
+
 # ==========================================
 # 6. Test Integration With Member 1
 # ==========================================
@@ -410,6 +541,13 @@ def main():
         parameters,
         activation
     )
+
+    parameters, history = train(
+    X_train, y_train, X_val, y_val,
+    parameters, activation,
+    epochs=20, learning_rate=0.1, batch_size=64
+)
+
 
     print("\n===== Forward Propagation =====")
 
