@@ -7,7 +7,7 @@ from sklearn.model_selection import train_test_split
 
 SEED = 42
 # put MNIST.csv in the same folder as this script
-folder = os.getcwd()
+folder = os.path.dirname(os.path.abspath(__file__))
 CSV_PATH = os.path.join(folder, "MNIST.csv")
 
 
@@ -62,18 +62,19 @@ def load_and_prep_data():
             X_test, one_hot(y_test))
 
 
-if __name__ == "__main__":
-    X_train, y_train, X_val, y_val, X_test, y_test = load_and_prep_data()
-
-    splits = {
-        "Train": (X_train, y_train),
-        "Validation": (X_val, y_val),
-        "Test": (X_test, y_test),
-    }
-    for name, (X, y) in splits.items():
-        print(f"{name}: X={X.shape}, y={y.shape}")
-        # summing the one-hot columns gives the count for each digit
-        print(f"  samples per class: {y.sum(axis=0).astype(int)}")
+# Commented out during integration: main() already loads the data once.
+# if __name__ == "__main__":
+#     X_train, y_train, X_val, y_val, X_test, y_test = load_and_prep_data()
+#
+#     splits = {
+#         "Train": (X_train, y_train),
+#         "Validation": (X_val, y_val),
+#         "Test": (X_test, y_test),
+#     }
+#     for name, (X, y) in splits.items():
+#         print(f"{name}: X={X.shape}, y={y.shape}")
+#         # summing the one-hot columns gives the count for each digit
+#         print(f"  samples per class: {y.sum(axis=0).astype(int)}")
 
 # =====================================================================
 # =====================================================================
@@ -476,16 +477,108 @@ def train(X_train, y_train, X_val, y_val, parameters, activation,
 
 
 
+# =====================================================================
+# Member 4
+# =====================================================================
+
+# Holds the trained model after training so predict(sample) only needs the sample
+MODEL = {}
+
+
 # ==========================================
-# 6. Test Integration With Member 1
+# 1. Prediction
+# ==========================================
+
+def predict(sample, parameters=None, activation=None, show_image=False):
+    """
+    Takes ONE test sample (flat 784 pixels or a 28x28 image), runs a forward
+    pass and prints the predicted class.
+    """
+    # Use the trained model saved in main() if parameters are not passed
+    if parameters is None:
+        if not MODEL:
+            raise RuntimeError("No trained model yet. Train first or pass parameters.")
+        parameters = MODEL["parameters"]
+        activation = MODEL["activation"]
+
+    # Reshape to (1, 784) because forward_propagation expects 2D input
+    x = np.asarray(sample, dtype=np.float32).reshape(1, -1)
+
+    # Normalize raw [0, 255] pixels (test data is already in [0, 1])
+    if x.max() > 1.0:
+        x = x / 255.0
+
+    # Forward pass for this single sample
+    probabilities, _ = forward_propagation(x, parameters, activation)
+
+    # The class with the highest probability is the prediction
+    predicted_class = int(np.argmax(probabilities, axis=1)[0])
+    confidence = float(probabilities[0, predicted_class]) * 100
+    print(f"Predicted class: {predicted_class} (confidence: {confidence:.2f}%)")
+
+    # Optional: display the image (needs matplotlib)
+    if show_image:
+        try:
+            import matplotlib.pyplot as plt
+            plt.imshow(x.reshape(28, 28), cmap="gray")
+            plt.title(f"Predicted class: {predicted_class}")
+            plt.axis("off")
+            plt.show()
+        except ImportError:
+            print("matplotlib is not installed; skipping image display.")
+
+    return predicted_class
+
+
+# ==========================================
+# 2. Evaluation & Confusion Matrix
+# ==========================================
+
+def confusion_matrix(y_true, y_pred, num_classes=10):
+    """
+    Row = true class, Column = predicted class.
+    cm[i, j] = number of samples of class i predicted as class j.
+    """
+    cm = np.zeros((num_classes, num_classes), dtype=int)
+    np.add.at(cm, (y_true, y_pred), 1)
+    return cm
+
+
+def evaluate_model(X_test, y_test, parameters, activation):
+    """
+    Runs the trained model on the unseen test set, prints the test loss,
+    test accuracy and confusion matrix.
+    """
+    # One forward pass over all test samples
+    y_prob, _ = forward_propagation(X_test, parameters, activation)
+
+    # Convert one-hot labels and probabilities to class numbers (0-9)
+    y_true = np.argmax(y_test, axis=1)
+    y_pred = np.argmax(y_prob, axis=1)
+
+    accuracy = float(np.mean(y_true == y_pred))
+
+    print("\n===== Test Set Evaluation =====")
+    print(f"Test Loss: {compute_loss(y_prob, y_test):.4f}")
+    print(f"Test Accuracy: {accuracy * 100:.2f}%")
+
+    cm = confusion_matrix(y_true, y_pred)
+
+    print("\nConfusion Matrix (rows = true class, columns = predicted class):")
+    print("      " + "".join(f"{c:>6}" for c in range(10)))
+    for row in range(10):
+        print(f"{row:>4} |" + "".join(f"{cm[row, col]:>6}" for col in range(10)))
+
+    return accuracy, cm
+
+
+# ==========================================
+# 3. Test Integration With Members 1, 2, 3
 # ==========================================
 
 def main():
 
-    # Import Member 1 function
-    #from member1 import load_and_prep_data
-
-    # Load prepared data
+    # Load prepared data (Member 1)
     X_train, y_train, X_val, y_val, X_test, y_test = (
         load_and_prep_data()
     )
@@ -505,13 +598,13 @@ def main():
     input_size = X_train.shape[1]
     output_size = y_train.shape[1]
 
-    # Create network
+    # Create network from user input (Member 2)
     layer_sizes, activation = create_network(
         input_size,
         output_size
     )
 
-    # Initialize parameters
+    # Initialize parameters (Member 2)
     parameters = initialize_parameters(
         layer_sizes,
         activation
@@ -533,40 +626,29 @@ def main():
             parameters[f"b{l}"].shape
         )
 
-    # Use 5 real samples for testing
-    X_sample = X_train[:5]
-
-    output, cache = forward_propagation(
-        X_sample,
-        parameters,
-        activation
+    # Train the network (Member 3)
+    parameters, history = train(
+        X_train, y_train, X_val, y_val,
+        parameters, activation,
+        epochs=20, learning_rate=0.1, batch_size=64
     )
 
-    parameters, history = train(
-    X_train, y_train, X_val, y_val,
-    parameters, activation,
-    epochs=20, learning_rate=0.1, batch_size=64
-)
+    # Save the trained model so predict(sample) can be called with one argument
+    MODEL["parameters"] = parameters
+    MODEL["activation"] = activation
 
+    # Evaluate on the unseen test set (Member 4)
+    accuracy, cm = evaluate_model(X_test, y_test, parameters, activation)
 
-    print("\n===== Forward Propagation =====")
+    # Show predict() on a few test samples (Member 4)
+    print("\n===== Sample Predictions =====")
 
-    print("Input Shape:", X_sample.shape)
-    print("Output Shape:", output.shape)
+    for i in range(5):
+        true_label = int(np.argmax(y_test[i]))
+        print(f"\nTest sample {i} (true label: {true_label})")
+        predict(X_test[i], show_image=False)
 
-    print("\nOutput Probabilities:")
-    print(output)
-
-    print("\nPredicted Classes:")
-    print(np.argmax(output, axis=1))
-
-    print("\n===== Cache Shapes =====")
-
-    for key, value in cache.items():
-
-        print(key, ":", value.shape)
-
-    print("\nForward Propagation Successful!")
+    return accuracy, cm
 
 
 # ==========================================
