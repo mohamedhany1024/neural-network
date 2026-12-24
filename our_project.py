@@ -1,9 +1,48 @@
 # Member 1
 import os
 
-from django.core.files import File
-import numpy as np
-from sklearn.model_selection import train_test_split
+import numpy as np  # type: ignore[import-not-found]
+
+
+def train_test_split(X, y, test_size, stratify, random_state):
+    """Split arrays into train/test sets without requiring scikit-learn."""
+    n_samples = len(X)
+    n_test = int(np.ceil(n_samples * test_size))
+    rng = np.random.RandomState(random_state)
+
+    if stratify is None:
+        indices = rng.permutation(n_samples)
+        test_indices = indices[:n_test]
+        train_indices = indices[n_test:]
+    else:
+        classes, class_indices, counts = np.unique(
+            stratify, return_inverse=True, return_counts=True
+        )
+        if n_test < len(classes) or n_samples - n_test < len(classes) or np.any(counts < 2):
+            raise ValueError("Not enough samples in each class for a stratified split")
+
+        ideal = counts * (n_test / n_samples)
+        test_counts = np.floor(ideal).astype(int)
+        test_counts = np.maximum(test_counts, 1)
+        test_counts = np.minimum(test_counts, counts - 1)
+        while test_counts.sum() < n_test:
+            eligible = test_counts < counts - 1
+            scores = np.where(eligible, ideal - test_counts, -np.inf)
+            test_counts[np.argmax(scores)] += 1
+        while test_counts.sum() > n_test:
+            eligible = test_counts > 1
+            scores = np.where(eligible, ideal - test_counts, np.inf)
+            test_counts[np.argmin(scores)] -= 1
+
+        train_parts, test_parts = [], []
+        for class_id, count in enumerate(test_counts):
+            indices = rng.permutation(np.flatnonzero(class_indices == class_id))
+            test_parts.append(indices[:count])
+            train_parts.append(indices[count:])
+        train_indices = rng.permutation(np.concatenate(train_parts))
+        test_indices = rng.permutation(np.concatenate(test_parts))
+
+    return X[train_indices], X[test_indices], y[train_indices], y[test_indices]
 
 SEED = 42
 # put MNIST.csv in the same folder as this script
@@ -79,7 +118,7 @@ def load_and_prep_data():
 # =====================================================================
 # =====================================================================
 # Member 2
-import numpy as np
+
 
 
 # ==========================================
@@ -519,7 +558,8 @@ def predict(sample, parameters=None, activation=None, show_image=False):
     # Optional: display the image (needs matplotlib)
     if show_image:
         try:
-            import matplotlib.pyplot as plt
+            import importlib
+            plt = importlib.import_module("matplotlib.pyplot")
             plt.imshow(x.reshape(28, 28), cmap="gray")
             plt.title(f"Predicted class: {predicted_class}")
             plt.axis("off")
