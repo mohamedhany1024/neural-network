@@ -1,8 +1,6 @@
-
-# =====================================================================
-# Project 2 - Member 2: Feature Extraction with MobileNetV2
-# =====================================================================
 from nn import *
+import torch
+import torch.nn as nn
 
 
 FEATURE_IMAGE_SIZE = 128
@@ -18,7 +16,6 @@ FEATURE_CACHE_DIR = "feature_cache"
 
 
 def _get_cache_path(x, image_size, cache_dir=FEATURE_CACHE_DIR):
-    """Build a deterministic cache path from image bytes, shape, and image_size."""
     os.makedirs(cache_dir, exist_ok=True)
     h = hashlib.sha256()
     h.update(f"mobilenet_v2_{image_size}_{x.shape}_".encode("utf-8"))
@@ -30,10 +27,6 @@ def _get_cache_path(x, image_size, cache_dir=FEATURE_CACHE_DIR):
 def extract_features(images, batch_size=FEATURE_BATCH_SIZE,
                      image_size=FEATURE_IMAGE_SIZE, verbose=True,
                      use_cache=True, cache_dir=FEATURE_CACHE_DIR):
-    """
-    Turn MNIST images into feature vectors using a frozen pretrained
-    MobileNetV2, with CUDA support and automatic disk caching.
-    """
     import numpy as np
     import torch
     import torch.nn as nn
@@ -45,7 +38,6 @@ def extract_features(images, batch_size=FEATURE_BATCH_SIZE,
 
     x = np.asarray(images, dtype=np.float32)
 
-    # Accept one image or a batch, flat (784) or as 28 x 28.
     if x.ndim == 1:
         if x.shape[0] != 784:
             raise ValueError(f"Expected a 784-pixel image, got shape {x.shape}")
@@ -71,7 +63,6 @@ def extract_features(images, batch_size=FEATURE_BATCH_SIZE,
     if x.max() > 1.0:
         x = x / 255.0
 
-    # --- Cache lookup ---
     cache_path = None
     if use_cache:
         cache_path = _get_cache_path(x, image_size, cache_dir=cache_dir)
@@ -82,12 +73,10 @@ def extract_features(images, batch_size=FEATURE_BATCH_SIZE,
                     print(f"Loaded cached features from {cache_path} ({cached.shape})")
                 return cached.astype(np.float32, copy=False)
 
-    # --- Select device ---
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if verbose:
         print(f"Extracting features on device: {device}")
 
-    # --- Cache miss: run MobileNetV2 ---
     model = mobilenet_v2(weights=MobileNet_V2_Weights.IMAGENET1K_V1)
     backbone = nn.Sequential(
         model.features,
@@ -150,10 +139,6 @@ def extract_features(images, batch_size=FEATURE_BATCH_SIZE,
     return features
 
 
-# ==========================================
-# 3. Test Integration With Members 1, 2, 3
-# ==========================================
-
 def train_on_embedding(X_train, y_train, X_validation, y_validation, params, activation):
     X = extract_features(X_train)
     X_val = extract_features(X_validation)
@@ -165,9 +150,77 @@ def train_on_embedding(X_train, y_train, X_validation, y_validation, params, act
     return params[0];
 
 
+def build_model(layer_sizes, activation):
+    act = nn.ReLU if activation == "relu" else nn.Sigmoid
+    layers = []
+    for i in range(len(layer_sizes) - 1):
+        layers.append(nn.Linear(layer_sizes[i], layer_sizes[i + 1]))
+        if i < len(layer_sizes) - 2:
+            layers.append(act())
+    return nn.Sequential(*layers)
+
+
+def to_tensors(X, y):
+    return (torch.tensor(X, dtype=torch.float32),
+            torch.tensor(np.argmax(y, axis=1), dtype=torch.long))
+
+
+def evaluate(model, X, y, loss_fn):
+    model.eval()
+    with torch.no_grad():
+        out = model(X)
+    pred = out.argmax(1)
+    return loss_fn(out, y).item(), (pred == y).float().mean().item(), pred.numpy()
+
+
+def train_model(model, train_set, val_set, epochs=20, learning_rate=0.1, batch_size=64):
+    X_train, y_train = train_set
+    loss_fn = nn.CrossEntropyLoss()
+    optimizer = torch.optim.SGD(model.parameters(), lr=learning_rate)
+    history = {"train_loss": [], "train_acc": [], "val_loss": [], "val_acc": []}
+
+    for epoch in range(1, epochs + 1):
+        model.train()
+        order = torch.randperm(len(X_train))
+        for start in range(0, len(order), batch_size):
+            idx = order[start:start + batch_size]
+            optimizer.zero_grad()
+            loss_fn(model(X_train[idx]), y_train[idx]).backward()
+            optimizer.step()
+
+        for name, (X, y) in (("train", train_set), ("val", val_set)):
+            loss, acc, _ = evaluate(model, X, y, loss_fn)
+            history[f"{name}_loss"].append(loss)
+            history[f"{name}_acc"].append(acc)
+
+        print(f"Epoch {epoch:02d}/{epochs} | "
+              f"Train Loss: {history['train_loss'][-1]:.4f}, Acc: {history['train_acc'][-1]:.4f} | "
+              f"Val Loss: {history['val_loss'][-1]:.4f}, Acc: {history['val_acc'][-1]:.4f}")
+
+    return history
+
+
+def classification_report(cm):
+    support = cm.sum(axis=1)
+    correct = np.diag(cm)
+    precision = correct / np.maximum(cm.sum(axis=0), 1)
+    recall = correct / np.maximum(support, 1)
+    f1 = 2 * precision * recall / np.maximum(precision + recall, 1e-15)
+    total = support.sum()
+
+    lines = [f"{'class':>12}{'precision':>11}{'recall':>9}{'f1-score':>10}{'support':>9}", ""]
+    for c in range(len(cm)):
+        lines.append(f"{c:>12}{precision[c]:>11.4f}{recall[c]:>9.4f}{f1[c]:>10.4f}{support[c]:>9}")
+    lines.append("")
+    lines.append(f"{'accuracy':>12}{'':>20}{correct.sum() / total:>10.4f}{total:>9}")
+    for name, weights in (("macro avg", np.ones(len(cm))), ("weighted avg", support)):
+        values = [np.average(v, weights=weights) for v in (precision, recall, f1)]
+        lines.append(f"{name:>12}{values[0]:>11.4f}{values[1]:>9.4f}{values[2]:>10.4f}{total:>9}")
+    return "\n".join(lines)
+
+
 def main():
     
-    # Load prepared data (Member 1)
     X_train, y_train, X_val, y_val, X_test, y_test = (
         load_and_prep_data()
     )
@@ -183,7 +236,6 @@ def main():
     print("X_test:", X_test.shape)
     print("y_test:", y_test.shape)
 
-    # Automatically get input/output sizes
     input_size = X_train.shape[1]
     output_size = y_train.shape[1]
 
@@ -195,11 +247,9 @@ def main():
     parameters = initialize_parameters(layer_sizes, activation)
     parameters = train_on_embedding(X_train, y_train, X_val, y_val, parameters, activation)
 
-    # Evaluate on the unseen test set (Member 4)
     X_test = extract_features(X_test)
     accuracy, cm = evaluate_model(X_test, y_test, parameters, activation)
 
-    # Show predict() on a few test samples (Member 4)
     print("\n===== Sample Predictions =====")
 
     for i in range(5):
@@ -207,13 +257,28 @@ def main():
         print(f"\nTest sample {i} (true label: {true_label})")
         predict(X_test[i], is_embedding=True, show_image=False)
 
+    print("\n===== PyTorch Model =====")
+    train_set = to_tensors(extract_features(X_train), y_train)
+    val_set = to_tensors(extract_features(X_val), y_val)
+    X_test_tensor, y_true = to_tensors(X_test, y_test)
+
+    torch.manual_seed(SEED)
+    builtin = build_model(layer_sizes, activation)
+    train_model(builtin, train_set, val_set)
+
+    test_loss, test_acc, y_pred = evaluate(builtin, X_test_tensor, y_true, nn.CrossEntropyLoss())
+    builtin_cm = confusion_matrix(y_true.numpy(), y_pred)
+
+    print(f"\nTest Loss: {test_loss:.4f}")
+    print(f"Test Accuracy: {test_acc * 100:.2f}%")
+    print("\nClassification Report\n" + classification_report(builtin_cm))
+    print("\nConfusion Matrix (rows = true, columns = predicted)")
+    print(builtin_cm)
+    torch.save(builtin.state_dict(), "builtin_model.pt")
+
     return accuracy, cm
     
 
-
-# ==========================================
-# Run
-# ==========================================
 
 if __name__ == "__main__":
     main()
