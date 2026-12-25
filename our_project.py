@@ -10,38 +10,30 @@ FEATURE_BATCH_SIZE = 64
 FEATURE_DIM = 1280
 
 
+import hashlib
+import os
+import time
+
+FEATURE_CACHE_DIR = "feature_cache"
+
+
+def _get_cache_path(x, image_size, cache_dir=FEATURE_CACHE_DIR):
+    """Build a deterministic cache path from image bytes, shape, and image_size."""
+    os.makedirs(cache_dir, exist_ok=True)
+    h = hashlib.sha256()
+    h.update(f"mobilenet_v2_{image_size}_{x.shape}_".encode("utf-8"))
+    h.update(np.ascontiguousarray(x, dtype=np.float32).tobytes())
+    digest = h.hexdigest()[:16]
+    return os.path.join(cache_dir, f"features_{len(x)}_{image_size}_{digest}.npy")
+
+
 def extract_features(images, batch_size=FEATURE_BATCH_SIZE,
-                     image_size=FEATURE_IMAGE_SIZE, verbose=True):
+                     image_size=FEATURE_IMAGE_SIZE, verbose=True,
+                     use_cache=True, cache_dir=FEATURE_CACHE_DIR):
     """
     Turn MNIST images into feature vectors using a frozen pretrained
-    MobileNetV2.
-
-    Parameters
-    ----------
-    images : array-like
-        MNIST images in any of these shapes:
-        - (784,)          one image
-        - (28, 28)        one image
-        - (N, 784)        batch (the format returned by load_and_prep_data)
-        - (N, 28, 28)     batch
-        Pixel values may be in [0, 1] (our prepared splits) or [0, 255].
-    batch_size : int
-        Number of images processed at a time.
-    image_size : int
-        Side length used to upscale 28 x 28 MNIST digits before the
-        pretrained model. 128 is a good CPU/accuracy trade-off for this
-        dataset; 224 is the original ImageNet input size.
-    verbose : bool
-        Print progress while extracting a large split.
-
-    Returns
-    -------
-    np.ndarray, shape (N, 1280), dtype float32
-        One global-average-pooled MobileNetV2 feature vector per image,
-        in the same order as the input images.
+    MobileNetV2, with CUDA support and automatic disk caching.
     """
-    import time
-
     import numpy as np
     import torch
     import torch.nn as nn
@@ -56,9 +48,7 @@ def extract_features(images, batch_size=FEATURE_BATCH_SIZE,
     # Accept one image or a batch, flat (784) or as 28 x 28.
     if x.ndim == 1:
         if x.shape[0] != 784:
-            raise ValueError(
-                f"Expected a 784-pixel image, got shape {x.shape}"
-            )
+            raise ValueError(f"Expected a 784-pixel image, got shape {x.shape}")
         x = x.reshape(1, 28, 28)
     elif x.ndim == 2:
         if x.shape[1] == 784:
@@ -66,9 +56,7 @@ def extract_features(images, batch_size=FEATURE_BATCH_SIZE,
         elif x.shape == (28, 28):
             x = x.reshape(1, 28, 28)
         else:
-            raise ValueError(
-                f"Expected (N, 784) or (28, 28), got {x.shape}"
-            )
+            raise ValueError(f"Expected (N, 784) or (28, 28), got {x.shape}")
     elif x.ndim == 3:
         if x.shape[1:] != (28, 28):
             raise ValueError(f"Expected (N, 28, 28), got {x.shape}")
@@ -80,25 +68,38 @@ def extract_features(images, batch_size=FEATURE_BATCH_SIZE,
 
     if x.min() < 0:
         raise ValueError("MNIST pixel values must be non-negative")
-    # Prepared splits are in [0, 1]; tolerate raw 0-255 pixels as well.
     if x.max() > 1.0:
         x = x / 255.0
 
-    # Load ImageNet-pretrained MobileNetV2 and keep only the
-    # convolutional feature extractor + global average pooling.
+    # --- Cache lookup ---
+    cache_path = None
+    if use_cache:
+        cache_path = _get_cache_path(x, image_size, cache_dir=cache_dir)
+        if os.path.exists(cache_path):
+            cached = np.load(cache_path)
+            if cached.shape == (len(x), FEATURE_DIM) and np.isfinite(cached).all():
+                if verbose:
+                    print(f"Loaded cached features from {cache_path} ({cached.shape})")
+                return cached.astype(np.float32, copy=False)
+
+    # --- Select device ---
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if verbose:
+        print(f"Extracting features on device: {device}")
+
+    # --- Cache miss: run MobileNetV2 ---
     model = mobilenet_v2(weights=MobileNet_V2_Weights.IMAGENET1K_V1)
     backbone = nn.Sequential(
         model.features,
         nn.AdaptiveAvgPool2d((1, 1)),
         nn.Flatten(1),
-    )
+    ).to(device)
     backbone.eval()
     for parameter in backbone.parameters():
         parameter.requires_grad_(False)
 
-    # ImageNet normalization constants used during pretrained training.
-    mean = torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1)
-    std = torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1)
+    mean = torch.tensor([0.485, 0.456, 0.406], device=device).view(1, 3, 1, 1)
+    std = torch.tensor([0.229, 0.224, 0.225], device=device).view(1, 3, 1, 1)
 
     n = len(x)
     show_progress = verbose and n > batch_size
@@ -109,8 +110,7 @@ def extract_features(images, batch_size=FEATURE_BATCH_SIZE,
         for batch_index, start in enumerate(range(0, n, batch_size)):
             stop = min(start + batch_size, n)
 
-            # 28 x 28 grayscale -> 3 x image_size x image_size
-            batch = torch.from_numpy(x[start:stop].copy()).unsqueeze(1)
+            batch = torch.from_numpy(x[start:stop].copy()).unsqueeze(1).to(device)
             batch = F.interpolate(
                 batch,
                 size=(image_size, image_size),
@@ -122,14 +122,13 @@ def extract_features(images, batch_size=FEATURE_BATCH_SIZE,
 
             features = backbone(batch)
             all_features.append(
-                features.numpy().astype(np.float32, copy=False)
+                features.cpu().numpy().astype(np.float32, copy=False)
             )
 
             if show_progress and ((batch_index + 1) % 20 == 0 or stop == n):
                 elapsed = time.time() - start_time
                 print(
-                    f"\rExtracting features: {stop}/{n} images "
-                    f"({elapsed:.1f}s)",
+                    f"\rExtracting features: {stop}/{n} images ({elapsed:.1f}s)",
                     end="",
                     flush=True,
                 )
@@ -142,6 +141,11 @@ def extract_features(images, batch_size=FEATURE_BATCH_SIZE,
         raise RuntimeError(f"Unexpected feature shape: {features.shape}")
     if not np.isfinite(features).all():
         raise RuntimeError("Feature array contains NaN or infinity")
+
+    if use_cache and cache_path is not None:
+        np.save(cache_path, features)
+        if verbose:
+            print(f"Saved extracted features to {cache_path}")
 
     return features
 
@@ -156,9 +160,9 @@ def train_on_embedding(X_train, y_train, X_validation, y_validation, params, act
     
 
     params = train(X, y_train, X_val, y_validation, params, activation, epochs=20, learning_rate=0.1)
-    MODEL["parameters"] = params
+    MODEL["parameters"] = params[0]
     MODEL["activation"] = activation
-    return params;
+    return params[0];
 
 
 def main():
@@ -191,48 +195,8 @@ def main():
     parameters = initialize_parameters(layer_sizes, activation)
     parameters = train_on_embedding(X_train, y_train, X_val, y_val, parameters, activation)
 
-    
-    """
-    # Create network from user input (Member 2)
-    layer_sizes, activation = create_network(
-        input_size,
-        output_size
-    )
-
-    # Initialize parameters (Member 2)
-    parameters = initialize_parameters(
-        layer_sizes,
-        activation
-    )
-
-    print("\n===== Parameters Shapes =====")
-
-    L = len(layer_sizes) - 1
-
-    for l in range(1, L + 1):
-
-        print(
-            f"W{l}:",
-            parameters[f"W{l}"].shape
-        )
-
-        print(
-            f"b{l}:",
-            parameters[f"b{l}"].shape
-        )
-
-    # Train the network (Member 3)
-    parameters, history = train(
-        X_train, y_train, X_val, y_val,
-        parameters, activation,
-        epochs=20, learning_rate=0.1, batch_size=64
-    )
-
-    # Save the trained model so predict(sample) can be called with one argument
-    MODEL["parameters"] = parameters
-    MODEL["activation"] = activation
-
     # Evaluate on the unseen test set (Member 4)
+    X_test = extract_features(X_test)
     accuracy, cm = evaluate_model(X_test, y_test, parameters, activation)
 
     # Show predict() on a few test samples (Member 4)
@@ -244,7 +208,7 @@ def main():
         predict(X_test[i], show_image=False)
 
     return accuracy, cm
-    """
+    
 
 
 # ==========================================
