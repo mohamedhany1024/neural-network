@@ -205,7 +205,7 @@ def main():
     for i in range(5):
         true_label = int(np.argmax(y_test[i]))
         print(f"\nTest sample {i} (true label: {true_label})")
-        predict(X_test[i], show_image=False)
+        predict(X_test[i], is_embedding=True, show_image=False)
 
     return accuracy, cm
     

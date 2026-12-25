@@ -527,7 +527,7 @@ MODEL = {}
 # 1. Prediction
 # ==========================================
 
-def predict(sample, parameters=None, activation=None, show_image=False):
+def predict(sample, parameters=None, activation=None, is_embedding=False, show_image=False):
     """
     Takes ONE test sample (flat 784 pixels or a 28x28 image), runs a forward
     pass and prints the predicted class.
@@ -543,8 +543,9 @@ def predict(sample, parameters=None, activation=None, show_image=False):
     x = np.asarray(sample, dtype=np.float32).reshape(1, -1)
 
     # Normalize raw [0, 255] pixels (test data is already in [0, 1])
-    if x.max() > 1.0:
-        x = x / 255.0
+    if not is_embedding:
+        if x.max() > 1.0:
+                x = x / 255.0
 
     # Forward pass for this single sample
     probabilities, _ = forward_propagation(x, parameters, activation)
