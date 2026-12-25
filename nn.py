@@ -1,10 +1,9 @@
 import os
 
-import numpy as np  # type: ignore[import-not-found]
+import numpy as np
 
 
 def train_test_split(X, y, test_size, stratify, random_state):
-    """Split arrays into train/test sets without requiring scikit-learn."""
     n_samples = len(X)
     n_test = int(np.ceil(n_samples * test_size))
     rng = np.random.RandomState(random_state)
@@ -44,19 +43,17 @@ def train_test_split(X, y, test_size, stratify, random_state):
     return X[train_indices], X[test_indices], y[train_indices], y[test_indices]
 
 SEED = 42
-# put MNIST.csv in the same folder as this script
 folder = os.path.dirname(os.path.abspath(__file__))
 CSV_PATH = os.path.join(folder, "MNIST.csv")
 
 
 def clean_data(X, y):
-    # drop corrupted samples (NaN, out of range, blank image, bad label)
     flat = X.reshape(len(X), -1)
     valid = (
         np.isfinite(flat).all(axis=1)
         & (flat.min(axis=1) >= 0)
         & (flat.max(axis=1) <= 255)
-        & (flat.max(axis=1) > flat.min(axis=1))  # not a single solid color
+        & (flat.max(axis=1) > flat.min(axis=1))
         & np.isin(y, np.arange(10))
     )
     print(f"Removed {np.sum(~valid)} corrupted samples out of {len(X)}")
@@ -64,16 +61,13 @@ def clean_data(X, y):
 
 
 def one_hot(y):
-    # e.g. 3 -> [0,0,0,1,0,0,0,0,0,0]
     return np.eye(10, dtype=np.float32)[y]
 
 
 def load_and_prep_data():
-    # skip the first line if it's a header (column names)
     with open(CSV_PATH) as f:
         has_header = not f.readline().split(",")[0].strip().isdigit()
 
-    # each row is the label followed by 784 pixels
     data = np.loadtxt(CSV_PATH, delimiter=",", dtype=np.float32,
                       skiprows=int(has_header))
     y = data[:, 0].astype(int)
@@ -82,11 +76,8 @@ def load_and_prep_data():
 
     X, y = clean_data(X, y)
 
-    # flatten and scale to 0-1
     X = X.reshape(len(X), 784) / 255.0
 
-    # 70% train, then split the other 30% in half for val and test.
-    # stratify keeps the digit proportions about the same in each set
     X_train, X_rest, y_train, y_rest = train_test_split(
         X, y, test_size=0.3, stratify=y, random_state=SEED
     )
@@ -94,35 +85,10 @@ def load_and_prep_data():
         X_rest, y_rest, test_size=0.5, stratify=y_rest, random_state=SEED
     )
 
-    # one-hot goes last because stratify needs the plain digit labels
     return (X_train, one_hot(y_train),
             X_val, one_hot(y_val),
             X_test, one_hot(y_test))
 
-
-# Commented out during integration: main() already loads the data once.
-# if __name__ == "__main__":
-#     X_train, y_train, X_val, y_val, X_test, y_test = load_and_prep_data()
-#
-#     splits = {
-#         "Train": (X_train, y_train),
-#         "Validation": (X_val, y_val),
-#         "Test": (X_test, y_test),
-#     }
-#     for name, (X, y) in splits.items():
-#         print(f"{name}: X={X.shape}, y={y.shape}")
-#         # summing the one-hot columns gives the count for each digit
-#         print(f"  samples per class: {y.sum(axis=0).astype(int)}")
-
-# =====================================================================
-# =====================================================================
-# Member 2
-
-
-
-# ==========================================
-# 1. Activation Functions
-# ==========================================
 
 def relu(Z):
     return np.maximum(0, Z)
@@ -161,10 +127,6 @@ def softmax(Z):
     )
 
 
-# ==========================================
-# 2. Activation Derivatives
-# ==========================================
-
 def relu_derivative(Z):
 
     return (Z > 0).astype(float)
@@ -178,13 +140,6 @@ def sigmoid_derivative(Z):
 
 
 def softmax_derivative(Z):
-    """
-    Computes the Softmax Jacobian
-    for one sample.
-
-    Z shape: (classes, 1)
-    """
-
     Z = np.asarray(Z)
 
     if Z.ndim != 2 or Z.shape[1] != 1:
@@ -196,10 +151,6 @@ def softmax_derivative(Z):
 
     return np.diagflat(S) - S @ S.T
 
-
-# ==========================================
-# 3. Dynamic Network Architecture
-# ==========================================
 
 def create_network(input_size=784, output_size=10):
 
@@ -259,10 +210,6 @@ def create_network(input_size=784, output_size=10):
     return layer_sizes, activation
 
 
-# ==========================================
-# 4. Parameters Initialization
-# ==========================================
-
 def initialize_parameters(
     layer_sizes,
     activation,
@@ -290,19 +237,16 @@ def initialize_parameters(
 
         if l == L:
 
-            # Xavier for output layer
             scale = np.sqrt(
                 2.0 / (n_in + n_out)
             )
 
         elif activation == "relu":
 
-            # He Initialization
             scale = np.sqrt(2.0 / n_in)
 
         else:
 
-            # Xavier Initialization
             scale = np.sqrt(
                 2.0 / (n_in + n_out)
             )
@@ -318,10 +262,6 @@ def initialize_parameters(
 
     return parameters
 
-
-# ==========================================
-# 5. Forward Propagation
-# ==========================================
 
 def forward_propagation(
     X,
@@ -339,9 +279,6 @@ def forward_propagation(
             "X must have shape (samples, features)."
         )
 
-    # Member 1: (samples, features)
-    # Internal: (features, samples)
-
     X = X.T
 
     cache = {}
@@ -357,15 +294,12 @@ def forward_propagation(
         W = parameters[f"W{l}"]
         b = parameters[f"b{l}"]
 
-        # Linear computation
         Z = W @ A + b
 
-        # Output layer
         if l == L:
 
             A = softmax(Z)
 
-        # Hidden layers
         else:
 
             if activation == "relu":
@@ -376,23 +310,15 @@ def forward_propagation(
 
                 A = sigmoid(Z)
 
-        # Save for backpropagation
         cache[f"Z{l}"] = Z
         cache[f"A{l}"] = A
 
-    # Return predictions as (samples, classes)
     return A.T, cache
 
 
 
 def compute_loss(y_pred, y_true):
-    """
-    Categorical Cross-Entropy Loss.
-    y_pred: (samples, classes) - output from forward_propagation
-    y_true: (samples, classes) - one-hot labels from Member 1
-    """
     m = y_true.shape[0]
-    # Clip predictions to avoid log(0) -> NaN
     eps = 1e-15
     y_pred_clipped = np.clip(y_pred, eps, 1 - eps)
     loss = -np.sum(y_true * np.log(y_pred_clipped)) / m
@@ -400,32 +326,21 @@ def compute_loss(y_pred, y_true):
 
 
 def compute_accuracy(y_pred, y_true):
-    """Returns accuracy as a float between 0 and 1."""
     pred_classes = np.argmax(y_pred, axis=1)
     true_classes = np.argmax(y_true, axis=1)
     return float(np.mean(pred_classes == true_classes))
 
 
 def backward_propagation(y_true, parameters, cache, activation):
-    """
-    Computes gradients dW and db for every layer using the chain rule.
-    y_true: (samples, classes) one-hot encoded
-    parameters: dict with W1, b1, ..., WL, bL
-    cache: dict with A0, Z1, A1, ..., ZL, AL (each shaped (neurons, samples))
-    activation: "relu" or "sigmoid"
-    """
     grads = {}
     L = len(parameters) // 2
     m = y_true.shape[0]
 
-   
     Y = y_true.T
     AL = cache[f"A{L}"]
 
-    # Output layer error (Softmax + Cross-Entropy derivative)
     dZ = AL - Y
 
-    # Loop backward from layer L down to layer 1
     for l in range(L, 0, -1):
         A_prev = cache[f"A{l-1}"]
         W = parameters[f"W{l}"]
@@ -433,7 +348,6 @@ def backward_propagation(y_true, parameters, cache, activation):
         grads[f"dW{l}"] = (dZ @ A_prev.T) / m
         grads[f"db{l}"] = np.sum(dZ, axis=1, keepdims=True) / m
 
-        
         if l > 1:
             dA_prev = W.T @ dZ
             Z_prev = cache[f"Z{l-1}"]
@@ -447,7 +361,6 @@ def backward_propagation(y_true, parameters, cache, activation):
 
 
 def update_parameters(parameters, grads, learning_rate):
-    """Gradient Descent parameter update: param -= lr * grad"""
     L = len(parameters) // 2
     for l in range(1, L + 1):
         parameters[f"W{l}"] -= learning_rate * grads[f"dW{l}"]
@@ -457,7 +370,7 @@ def update_parameters(parameters, grads, learning_rate):
 
 def train(X_train, y_train, X_val, y_val, parameters, activation,
           epochs=20, learning_rate=0.1, batch_size=64):
-   
+
     n_samples = X_train.shape[0]
     rng = np.random.default_rng(42)
 
@@ -471,26 +384,21 @@ def train(X_train, y_train, X_val, y_val, parameters, activation,
         X_shuffled = X_train[indices]
         y_shuffled = y_train[indices]
 
-        # Mini-batch loop
         for start in range(0, n_samples, batch_size):
             end = start + batch_size
             X_batch = X_shuffled[start:end]
             y_batch = y_shuffled[start:end]
 
-            #Forward pass
             y_pred_batch, cache = forward_propagation(
                 X_batch, parameters, activation
             )
-            #Backward pass
             grads = backward_propagation(
                 y_batch, parameters, cache, activation
             )
-            #Update weights & biases
             parameters = update_parameters(
                 parameters, grads, learning_rate
             )
 
-        # Evaluate full train & validation sets at end of epoch
         train_pred, _ = forward_propagation(X_train, parameters, activation)
         val_pred, _ = forward_propagation(X_val, parameters, activation)
 
@@ -513,49 +421,28 @@ def train(X_train, y_train, X_val, y_val, parameters, activation,
     return parameters, history
 
 
-
-
-# =====================================================================
-# Member 4
-# =====================================================================
-
-# Holds the trained model after training so predict(sample) only needs the sample
 MODEL = {}
 
 
-# ==========================================
-# 1. Prediction
-# ==========================================
-
 def predict(sample, parameters=None, activation=None, is_embedding=False, show_image=False):
-    """
-    Takes ONE test sample (flat 784 pixels or a 28x28 image), runs a forward
-    pass and prints the predicted class.
-    """
-    # Use the trained model saved in main() if parameters are not passed
     if parameters is None:
         if not MODEL:
             raise RuntimeError("No trained model yet. Train first or pass parameters.")
         parameters = MODEL["parameters"]
         activation = MODEL["activation"]
 
-    # Reshape to (1, 784) because forward_propagation expects 2D input
     x = np.asarray(sample, dtype=np.float32).reshape(1, -1)
 
-    # Normalize raw [0, 255] pixels (test data is already in [0, 1])
     if not is_embedding:
         if x.max() > 1.0:
                 x = x / 255.0
 
-    # Forward pass for this single sample
     probabilities, _ = forward_propagation(x, parameters, activation)
 
-    # The class with the highest probability is the prediction
     predicted_class = int(np.argmax(probabilities, axis=1)[0])
     confidence = float(probabilities[0, predicted_class]) * 100
     print(f"Predicted class: {predicted_class} (confidence: {confidence:.2f}%)")
 
-    # Optional: display the image (needs matplotlib)
     if show_image:
         try:
             import importlib
@@ -570,29 +457,15 @@ def predict(sample, parameters=None, activation=None, is_embedding=False, show_i
     return predicted_class
 
 
-# ==========================================
-# 2. Evaluation & Confusion Matrix
-# ==========================================
-
 def confusion_matrix(y_true, y_pred, num_classes=10):
-    """
-    Row = true class, Column = predicted class.
-    cm[i, j] = number of samples of class i predicted as class j.
-    """
     cm = np.zeros((num_classes, num_classes), dtype=int)
     np.add.at(cm, (y_true, y_pred), 1)
     return cm
 
 
 def evaluate_model(X_test, y_test, parameters, activation):
-    """
-    Runs the trained model on the unseen test set, prints the test loss,
-    test accuracy and confusion matrix.
-    """
-    # One forward pass over all test samples
     y_prob, _ = forward_propagation(X_test, parameters, activation)
 
-    # Convert one-hot labels and probabilities to class numbers (0-9)
     y_true = np.argmax(y_test, axis=1)
     y_pred = np.argmax(y_prob, axis=1)
 
